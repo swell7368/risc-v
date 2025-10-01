@@ -1,0 +1,240 @@
+package rv32i
+
+import chisel3._
+import chisel3.util._
+
+// Simple memory interface for instruction and data
+class MemoryInterface extends Bundle {
+  val addr = Input(UInt(32.W))
+  val writeData = Input(UInt(32.W))
+  val writeEnable = Input(Bool())
+  val readData = Output(UInt(32.W))
+}
+
+// Core IO definition
+class CoreIO extends Bundle {
+  val imem = Flipped(new MemoryInterface)  // Instruction memory
+  val dmem = new MemoryInterface            // Data memory
+  val pc = Output(UInt(32.W))              // Program counter (for debugging)
+  val halt = Output(Bool())                // Halt signal
+  val debug = new Bundle {
+    val regFile = Output(Vec(32, UInt(32.W)))  // Register file (for debugging)
+  }
+}
+
+// Simple single-cycle RV32I core (skeleton for testing)
+class RV32ICore extends Module {
+  val io = IO(new CoreIO)
+  
+  // Program Counter
+  val pc = RegInit(0.U(32.W))
+  io.pc := pc
+  
+  // Register File
+  val regFile = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
+  io.debug.regFile := regFile
+  
+  // Instruction fetch
+  io.imem.addr := pc
+  io.imem.writeEnable := false.B
+  io.imem.writeData := 0.U
+  val inst = io.imem.readData
+  
+  // Decode
+  val opcode = inst(6, 0)
+  val rd = inst(11, 7)
+  val funct3 = inst(14, 12)
+  val rs1 = inst(19, 15)
+  val rs2 = inst(24, 20)
+  val funct7 = inst(31, 25)
+  
+  // Immediate generation
+  val immI = inst(31, 20).asSInt.pad(32).asUInt
+  val immS = Cat(inst(31, 25), inst(11, 7)).asSInt.pad(32).asUInt
+  val immB = Cat(inst(31), inst(7), inst(30, 25), inst(11, 8), 0.U(1.W)).asSInt.pad(32).asUInt
+  val immU = Cat(inst(31, 12), 0.U(12.W))
+  val immJ = Cat(inst(31), inst(19, 12), inst(20), inst(30, 21), 0.U(1.W)).asSInt.pad(32).asUInt
+  
+  // ALU
+  val aluResult = Wire(UInt(32.W))
+  val rs1Val = Mux(rs1 === 0.U, 0.U, regFile(rs1))
+  val rs2Val = Mux(rs2 === 0.U, 0.U, regFile(rs2))
+  
+  // Default values
+  aluResult := 0.U
+  io.dmem.addr := 0.U
+  io.dmem.writeEnable := false.B
+  io.dmem.writeData := 0.U
+  io.halt := false.B
+  
+  // Control logic
+  val pcNext = Wire(UInt(32.W))
+  pcNext := pc + 4.U
+  
+  switch(opcode) {
+    // R-Type
+    is("b0110011".U) {
+      val shamt = rs2Val(4, 0)
+      aluResult := MuxLookup(Cat(funct7, funct3), 0.U, Seq(
+        Cat("b0000000".U, "b000".U) -> (rs1Val + rs2Val),           // ADD
+        Cat("b0100000".U, "b000".U) -> (rs1Val - rs2Val),           // SUB
+        Cat("b0000000".U, "b001".U) -> (rs1Val << shamt),           // SLL
+        Cat("b0000000".U, "b010".U) -> (rs1Val.asSInt < rs2Val.asSInt).asUInt,  // SLT
+        Cat("b0000000".U, "b011".U) -> (rs1Val < rs2Val).asUInt,    // SLTU
+        Cat("b0000000".U, "b100".U) -> (rs1Val ^ rs2Val),           // XOR
+        Cat("b0000000".U, "b101".U) -> (rs1Val >> shamt),           // SRL
+        Cat("b0100000".U, "b101".U) -> (rs1Val.asSInt >> shamt).asUInt,  // SRA
+        Cat("b0000000".U, "b110".U) -> (rs1Val | rs2Val),           // OR
+        Cat("b0000000".U, "b111".U) -> (rs1Val & rs2Val)            // AND
+      ))
+      when(rd =/= 0.U) {
+        regFile(rd) := aluResult
+      }
+    }
+    
+    // I-Type ALU
+    is("b0010011".U) {
+      val shamt = immI(4, 0)
+      aluResult := MuxLookup(funct3, 0.U, Seq(
+        "b000".U -> (rs1Val + immI),                                 // ADDI
+        "b010".U -> (rs1Val.asSInt < immI.asSInt).asUInt,          // SLTI
+        "b011".U -> (rs1Val < immI).asUInt,                         // SLTIU
+        "b100".U -> (rs1Val ^ immI),                                // XORI
+        "b110".U -> (rs1Val | immI),                                // ORI
+        "b111".U -> (rs1Val & immI),                                // ANDI
+        "b001".U -> (rs1Val << shamt),                              // SLLI
+        "b101".U -> Mux(inst(30), (rs1Val.asSInt >> shamt).asUInt, rs1Val >> shamt)  // SRLI/SRAI
+      ))
+      when(rd =/= 0.U) {
+        regFile(rd) := aluResult
+      }
+    }
+    
+    // Load
+    is("b0000011".U) {
+      io.dmem.addr := rs1Val + immI
+      io.dmem.writeEnable := false.B
+      val loadData = io.dmem.readData
+      
+      val loadResult = MuxLookup(funct3, 0.U, Seq(
+        "b000".U -> loadData(7, 0).asSInt.pad(32).asUInt,          // LB
+        "b001".U -> loadData(15, 0).asSInt.pad(32).asUInt,         // LH
+        "b010".U -> loadData,                                        // LW
+        "b100".U -> loadData(7, 0).pad(32),                         // LBU
+        "b101".U -> loadData(15, 0).pad(32)                         // LHU
+      ))
+      
+      when(rd =/= 0.U) {
+        regFile(rd) := loadResult
+      }
+    }
+    
+    // Store
+    is("b0100011".U) {
+      io.dmem.addr := rs1Val + immS
+      io.dmem.writeEnable := true.B
+      io.dmem.writeData := MuxLookup(funct3, rs2Val, Seq(
+        "b000".U -> rs2Val(7, 0).pad(32),                           // SB
+        "b001".U -> rs2Val(15, 0).pad(32),                          // SH
+        "b010".U -> rs2Val                                          // SW
+      ))
+    }
+    
+    // Branch
+    is("b1100011".U) {
+      val branchTaken = MuxLookup(funct3, false.B, Seq(
+        "b000".U -> (rs1Val === rs2Val),                            // BEQ
+        "b001".U -> (rs1Val =/= rs2Val),                            // BNE
+        "b100".U -> (rs1Val.asSInt < rs2Val.asSInt),               // BLT
+        "b101".U -> (rs1Val.asSInt >= rs2Val.asSInt),              // BGE
+        "b110".U -> (rs1Val < rs2Val),                              // BLTU
+        "b111".U -> (rs1Val >= rs2Val)                              // BGEU
+      ))
+      
+      when(branchTaken) {
+        pcNext := pc + immB
+      }
+    }
+    
+    // JAL
+    is("b1101111".U) {
+      when(rd =/= 0.U) {
+        regFile(rd) := pc + 4.U
+      }
+      pcNext := pc + immJ
+      
+      // Detect infinite loop (jal x0, 0)
+      when(rd === 0.U && immJ === 0.U) {
+        io.halt := true.B
+      }
+    }
+    
+    // JALR
+    is("b1100111".U) {
+      when(rd =/= 0.U) {
+        regFile(rd) := pc + 4.U
+      }
+      pcNext := (rs1Val + immI) & ~1.U(32.W)
+    }
+    
+    // LUI
+    is("b0110111".U) {
+      when(rd =/= 0.U) {
+        regFile(rd) := immU
+      }
+    }
+    
+    // AUIPC
+    is("b0010111".U) {
+      when(rd =/= 0.U) {
+        regFile(rd) := pc + immU
+      }
+    }
+  }
+  
+  // Update PC
+  when(!io.halt) {
+    pc := pcNext
+  }
+}
+
+// Simple memory module for testing
+class TestMemory(size: Int = 1024) extends Module {
+  val io = IO(new Bundle {
+    val imem = new MemoryInterface
+    val dmem = new MemoryInterface
+  })
+  
+  val mem = RegInit(VecInit(Seq.fill(size)(0.U(32.W))))
+  
+  // Instruction memory (read-only in this simple version)
+  io.imem.readData := mem(io.imem.addr >> 2)
+  
+  // Data memory
+  io.dmem.readData := mem(io.dmem.addr >> 2)
+  
+  when(io.dmem.writeEnable) {
+    mem(io.dmem.addr >> 2) := io.dmem.writeData
+  }
+}
+
+// Top module connecting core and memory
+class RV32ISystem extends Module {
+  val io = IO(new Bundle {
+    val halt = Output(Bool())
+    val pc = Output(UInt(32.W))
+    val regFile = Output(Vec(32, UInt(32.W)))
+  })
+  
+  val core = Module(new RV32ICore)
+  val memory = Module(new TestMemory(1024))
+  
+  // Connect core to memory
+  memory.io.imem <> core.io.imem
+  memory.io.dmem <> core.io.dmem
+  
+  // External outputs
+  io.halt := core.io.halt
+  io.pc := core.io.pc
+  io.regFile := core.io.debug.regFile
+}
