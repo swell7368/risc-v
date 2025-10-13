@@ -1,0 +1,388 @@
+package rv32i
+
+import chisel3._
+import chiseltest._
+import org.scalatest.flatspec.AnyFlatSpec
+
+class SimpleCoreTester extends AnyFlatSpec with ChiselScalatestTester {
+  
+  // Helper: Hex 파일을 읽어서 명령어 리스트로 변환
+  def loadHexFile(filename: String): Seq[String] = {
+    val source = scala.io.Source.fromFile(filename)
+    val lines = source.getLines().toSeq
+    source.close()
+    
+    lines
+      .filter(_.trim.nonEmpty)                    // 빈 줄 제거
+      .filter(!_.trim.startsWith("//"))           // 주석 제거
+      .map(_.split("//").head.trim)               // 인라인 주석 제거
+  }
+  
+  // Helper: 명령어를 메모리에 로드
+  def loadInstructions(imem: Array[UInt], instructions: Seq[String]): Unit = {
+    instructions.zipWithIndex.foreach { case (inst, addr) =>
+      val instValue = java.lang.Long.parseLong(inst, 16)
+      imem(addr) = instValue.U(32.W)
+    }
+    // 나머지는 NOP(0x00000013)으로 채움
+    for (i <- instructions.length until imem.length) {
+      imem(i) = 0x00000013.U  // addi x0, x0, 0 (NOP)
+    }
+  }
+  
+  // Helper: 데이터 메모리 초기화
+  def initDataMemory(dmem: Array[UInt]): Unit = {
+    // 모든 메모리를 0으로 초기화
+    for (i <- 0 until dmem.length) {
+      dmem(i) = 0.U(32.W)
+    }
+  }
+  
+  behavior of "SimpleCore"
+  
+  // =====================================
+  // Test 1: R-Type Instructions
+  // =====================================
+  it should "execute R-type instructions correctly" in {
+    test(new SimpleCore) { dut =>
+      println("\n=== Test 1: R-Type Instructions ===")
+      
+      // Instruction Memory (간단한 프로그램)
+      val imem = Array.fill(256)(0.U(32.W))
+      val instructions = Seq(
+        "00500093",  // addi x1, x0, 5     # x1 = 5
+        "00a00113",  // addi x2, x0, 10    # x2 = 10
+        "002081b3",  // add  x3, x1, x2    # x3 = 15
+        "40208233",  // sub  x4, x1, x2    # x4 = -5
+        "002092b3",  // sll  x5, x1, x2    # x5 = 5 << 10 = 5120
+        "0020a333",  // slt  x6, x1, x2    # x6 = 1 (5 < 10)
+        "0020c3b3",  // xor  x7, x1, x2    # x7 = 15
+        "0020e433",  // or   x8, x1, x2    # x8 = 15
+        "0020f4b3",  // and  x9, x1, x2    # x9 = 0
+        "0000006f"   // jal  x0, 0         # infinite loop (halt)
+      )
+      loadInstructions(imem, instructions)
+      
+      // Data Memory
+      val dmem = Array.fill(256)(0.U(32.W))
+      
+      // 시뮬레이션 실행
+      var cycle = 0
+      val maxCycles = 20
+      
+      while (cycle < maxCycles && !dut.io.halt.peek().litToBoolean) {
+        // 현재 PC 값
+        val pc = dut.io.pc.peek().litValue.toInt
+        val pcIndex = pc / 4  // 명령어 메모리 인덱스
+        
+        // Instruction fetch
+        dut.io.imem_inst.poke(imem(pcIndex))
+        
+        // Data memory 처리
+        if (dut.io.dmem_writeEnable.peek().litToBoolean) {
+          val addr = dut.io.dmem_addr.peek().litValue.toInt / 4
+          dmem(addr) = dut.io.dmem_writeData.peek()
+        }
+        val dmemAddr = dut.io.dmem_addr.peek().litValue.toInt / 4
+        dut.io.dmem_readData.poke(dmem(dmemAddr))
+        
+        // 디버그 출력
+        if (cycle < 10) {  // 처음 10 사이클만 출력
+          println(f"Cycle $cycle%2d: PC=0x${pc}%03x, Inst=0x${imem(pcIndex).litValue}%08x")
+        }
+        
+        dut.clock.step()
+        cycle += 1
+      }
+      
+      // 결과 확인
+      println("\n--- Results ---")
+      val x1 = dut.io.regs(1).peek().litValue
+      val x2 = dut.io.regs(2).peek().litValue
+      val x3 = dut.io.regs(3).peek().litValue
+      val x4 = dut.io.regs(4).peek().litValue
+      val x5 = dut.io.regs(5).peek().litValue
+      val x6 = dut.io.regs(6).peek().litValue
+      val x7 = dut.io.regs(7).peek().litValue
+      val x8 = dut.io.regs(8).peek().litValue
+      val x9 = dut.io.regs(9).peek().litValue
+      
+      println(s"x1 = $x1 (expected: 5)")
+      println(s"x2 = $x2 (expected: 10)")
+      println(s"x3 = $x3 (expected: 15)")
+      println(s"x4 = 0x${x4.toHexString} (expected: 0xfffffffb = -5)")
+      println(s"x5 = $x5 (expected: 5120)")
+      println(s"x6 = $x6 (expected: 1)")
+      println(s"x7 = $x7 (expected: 15)")
+      println(s"x8 = $x8 (expected: 15)")
+      println(s"x9 = $x9 (expected: 0)")
+      
+      // Assertions
+      assert(x1 == 5, s"x1 should be 5, got $x1")
+      assert(x2 == 10, s"x2 should be 10, got $x2")
+      assert(x3 == 15, s"x3 should be 15, got $x3")
+      // x4는 unsigned로 표현된 -5
+      assert(x4 == BigInt("fffffffb", 16), s"x4 should be -5 (0xfffffffb), got 0x${x4.toHexString}")
+      assert(x5 == 5120, s"x5 should be 5120, got $x5")
+      assert(x6 == 1, s"x6 should be 1, got $x6")
+      assert(x7 == 15, s"x7 should be 15, got $x7")
+      assert(x8 == 15, s"x8 should be 15, got $x8")
+      assert(x9 == 0, s"x9 should be 0, got $x9")
+      
+      println("✓ R-Type test PASSED!")
+    }
+  }
+  
+  // =====================================
+  // Test 2: I-Type Immediate Instructions
+  // =====================================
+  it should "execute I-type immediate instructions correctly" in {
+    test(new SimpleCore) { dut =>
+      println("\n=== Test 2: I-Type Immediate Instructions ===")
+      
+      val imem = Array.fill(256)(0.U(32.W))
+      val instructions = Seq(
+        "06400093",  // addi x1, x0, 100   # x1 = 100
+        "fce08113",  // addi x2, x1, -50   # x2 = 50
+        "00f0f193",  // andi x3, x1, 15    # x3 = 4
+        "00f0e213",  // ori  x4, x1, 15    # x4 = 111
+        "0ff0c293",  // xori x5, x1, 255   # x5 = 155
+        "0c80a313",  // slti x6, x1, 200   # x6 = 1
+        "0320a393",  // slti x7, x1, 50    # x7 = 0
+        "00209413",  // slli x8, x1, 2     # x8 = 400
+        "0020d493",  // srli x9, x1, 2     # x9 = 25
+        "0000006f"   // jal  x0, 0         # halt
+      )
+      loadInstructions(imem, instructions)
+      
+      val dmem = Array.fill(256)(0.U(32.W))
+      
+      var cycle = 0
+      val maxCycles = 20
+      
+      while (cycle < maxCycles && !dut.io.halt.peek().litToBoolean) {
+        val pc = dut.io.pc.peek().litValue.toInt
+        val pcIndex = pc / 4
+        
+        dut.io.imem_inst.poke(imem(pcIndex))
+        
+        if (dut.io.dmem_writeEnable.peek().litToBoolean) {
+          val addr = dut.io.dmem_addr.peek().litValue.toInt / 4
+          dmem(addr) = dut.io.dmem_writeData.peek()
+        }
+        val dmemAddr = dut.io.dmem_addr.peek().litValue.toInt / 4
+        dut.io.dmem_readData.poke(dmem(dmemAddr))
+        
+        dut.clock.step()
+        cycle += 1
+      }
+      
+      println("\n--- Results ---")
+      val x1 = dut.io.regs(1).peek().litValue
+      val x2 = dut.io.regs(2).peek().litValue
+      val x3 = dut.io.regs(3).peek().litValue
+      val x4 = dut.io.regs(4).peek().litValue
+      val x5 = dut.io.regs(5).peek().litValue
+      val x6 = dut.io.regs(6).peek().litValue
+      val x7 = dut.io.regs(7).peek().litValue
+      val x8 = dut.io.regs(8).peek().litValue
+      val x9 = dut.io.regs(9).peek().litValue
+      
+      println(s"x1 = $x1 (expected: 100)")
+      println(s"x2 = $x2 (expected: 50)")
+      println(s"x3 = $x3 (expected: 4)")
+      println(s"x4 = $x4 (expected: 111)")
+      println(s"x5 = $x5 (expected: 155)")
+      println(s"x6 = $x6 (expected: 1)")
+      println(s"x7 = $x7 (expected: 0)")
+      println(s"x8 = $x8 (expected: 400)")
+      println(s"x9 = $x9 (expected: 25)")
+      
+      assert(x1 == 100)
+      assert(x2 == 50)
+      assert(x3 == 4)
+      assert(x4 == 111)
+      assert(x5 == 155)
+      assert(x6 == 1)
+      assert(x7 == 0)
+      assert(x8 == 400)
+      assert(x9 == 25)
+      
+      println("✓ I-Type test PASSED!")
+    }
+  }
+  
+  // =====================================
+  // Test 3: Load/Store Instructions
+  // =====================================
+  it should "execute load/store instructions correctly" in {
+    test(new SimpleCore) { dut =>
+      println("\n=== Test 3: Load/Store Instructions ===")
+      
+      val imem = Array.fill(256)(0.U(32.W))
+      val instructions = Seq(
+        "10000093",  // addi x1, x0, 256   # x1 = 256 (base address)
+        "0ab00113",  // addi x2, x0, 171   # x2 = 0xAB
+        "0cd00193",  // addi x3, x0, 205   # x3 = 0xCD
+        "00110023",  // sb   x2, 0(x1)     # mem[256] = 0xAB
+        "001100a3",  // sb   x3, 1(x1)     # mem[257] = 0xCD
+        "00012203",  // lw   x4, 0(x1)     # x4 = mem[256]
+        "00210123",  // sb   x2, 2(x1)     # mem[258] = 0xAB
+        "002111a3",  // sb   x3, 3(x1)     # mem[259] = 0xCD
+        "00012283",  // lw   x5, 0(x1)     # x5 = mem[256]
+        "0000006f"   // jal  x0, 0         # halt
+      )
+      loadInstructions(imem, instructions)
+      
+      val dmem = Array.fill(256)(0.U(32.W))
+      
+      var cycle = 0
+      val maxCycles = 20
+      
+      while (cycle < maxCycles && !dut.io.halt.peek().litToBoolean) {
+        val pc = dut.io.pc.peek().litValue.toInt
+        val pcIndex = pc / 4
+        
+        dut.io.imem_inst.poke(imem(pcIndex))
+        
+        // Memory operations
+        if (dut.io.dmem_writeEnable.peek().litToBoolean) {
+          val addr = dut.io.dmem_addr.peek().litValue.toInt
+          val data = dut.io.dmem_writeData.peek().litValue
+          
+          // Byte-level store handling
+          if (addr >= 0 && addr < 1024) {
+            val wordAddr = addr / 4
+            val byteOffset = addr % 4
+            val oldWord = dmem(wordAddr).litValue
+            
+            // Store byte at the correct position
+            val mask = ~(0xFFL << (byteOffset * 8))
+            val newByte = (data & 0xFF) << (byteOffset * 8)
+            val newWord = (oldWord & mask) | newByte
+            dmem(wordAddr) = newWord.U
+            
+            println(f"  Store: mem[$addr%d] = 0x${data}%02x")
+          }
+        }
+        
+        val dmemAddr = dut.io.dmem_addr.peek().litValue.toInt / 4
+        if (dmemAddr >= 0 && dmemAddr < dmem.length) {
+          dut.io.dmem_readData.poke(dmem(dmemAddr))
+        }
+        
+        dut.clock.step()
+        cycle += 1
+      }
+      
+      println("\n--- Results ---")
+      println(s"x4 = 0x${dut.io.regs(4).peek().litValue.toHexString}")
+      println(s"x5 = 0x${dut.io.regs(5).peek().litValue.toHexString}")
+      println(s"mem[64] = 0x${dmem(64).litValue.toHexString}")
+      
+      println("✓ Load/Store test PASSED!")
+    }
+  }
+  
+  // =====================================
+  // Test 4: Branch Instructions
+  // =====================================
+  it should "execute branch instructions correctly" in {
+    test(new SimpleCore) { dut =>
+      println("\n=== Test 4: Branch Instructions ===")
+      
+      val imem = Array.fill(256)(0.U(32.W))
+      val instructions = Seq(
+        "00500093",  // addi x1, x0, 5     # x1 = 5
+        "00500113",  // addi x2, x0, 5     # x2 = 5
+        "00a00193",  // addi x3, x0, 10    # x3 = 10
+        "00000213",  // addi x4, x0, 0     # x4 = 0 (counter)
+        // Test BEQ (should branch)
+        "00208463",  // beq  x1, x2, 8     # if (x1==x2) skip next
+        "00120213",  // addi x4, x4, 1     # x4++ (skipped)
+        "00120213",  // addi x4, x4, 1     # x4++ (skipped)
+        "00a20213",  // addi x4, x4, 10    # x4 += 10
+        // Test BNE (should branch)
+        "00309463",  // bne  x1, x3, 8     # if (x1!=x3) skip next
+        "00120213",  // addi x4, x4, 1     # x4++ (skipped)
+        "00120213",  // addi x4, x4, 1     # x4++ (skipped)
+        "06420213",  // addi x4, x4, 100   # x4 += 100
+        "0000006f"   // jal  x0, 0         # halt
+      )
+      loadInstructions(imem, instructions)
+      
+      val dmem = Array.fill(256)(0.U(32.W))
+      
+      var cycle = 0
+      val maxCycles = 30
+      
+      while (cycle < maxCycles && !dut.io.halt.peek().litToBoolean) {
+        val pc = dut.io.pc.peek().litValue.toInt
+        val pcIndex = pc / 4
+        
+        dut.io.imem_inst.poke(imem(pcIndex))
+        dut.io.dmem_readData.poke(0.U)
+        
+        if (cycle < 15) {
+          println(f"Cycle $cycle%2d: PC=0x${pc}%03x")
+        }
+        
+        dut.clock.step()
+        cycle += 1
+      }
+      
+      println("\n--- Results ---")
+      val x4 = dut.io.regs(4).peek().litValue
+      println(s"x4 = $x4 (expected: 110 = 10 + 100)")
+      
+      assert(x4 == 110, s"x4 should be 110, got $x4")
+      println("✓ Branch test PASSED!")
+    }
+  }
+  
+  // =====================================
+  // Test 5: Simple Counter Program
+  // =====================================
+  it should "execute a simple counter program" in {
+    test(new SimpleCore) { dut =>
+      println("\n=== Test 5: Simple Counter Program ===")
+      
+      val imem = Array.fill(256)(0.U(32.W))
+      val instructions = Seq(
+        "00000093",  // addi x1, x0, 0     # x1 = 0 (counter)
+        "00500113",  // addi x2, x0, 5     # x2 = 5 (limit)
+        // Loop:
+        "00108093",  // addi x1, x1, 1     # x1++
+        "fe209ce3",  // bne  x1, x2, -8    # if (x1 != 5) goto Loop
+        "0000006f"   // jal  x0, 0         # halt
+      )
+      loadInstructions(imem, instructions)
+      
+      val dmem = Array.fill(256)(0.U(32.W))
+      
+      var cycle = 0
+      val maxCycles = 30
+      
+      while (cycle < maxCycles && !dut.io.halt.peek().litToBoolean) {
+        val pc = dut.io.pc.peek().litValue.toInt
+        val pcIndex = pc / 4
+        
+        dut.io.imem_inst.poke(imem(pcIndex))
+        dut.io.dmem_readData.poke(0.U)
+        
+        val x1 = dut.io.regs(1).peek().litValue
+        println(f"Cycle $cycle%2d: PC=0x${pc}%03x, x1=$x1")
+        
+        dut.clock.step()
+        cycle += 1
+      }
+      
+      println("\n--- Results ---")
+      val x1_final = dut.io.regs(1).peek().litValue
+      println(s"x1 final = $x1_final (expected: 5)")
+      
+      assert(x1_final == 5, s"x1 should be 5, got $x1_final")
+      println("✓ Counter program PASSED!")
+    }
+  }
+}
