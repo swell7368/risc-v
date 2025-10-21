@@ -1,206 +1,208 @@
-# RV32I Single-Cycle Processor Test Framework
+# RV32I 5-Stage Pipeline CPU
 
-## Project Structure
+Chisel로 구현한 RISC-V RV32I 5단계 파이프라인 프로세서입니다.
+
+## 프로젝트 개요
+
+이 프로젝트는 교육 목적으로 설계된 RISC-V RV32I ISA를 구현한 5단계 파이프라인 CPU입니다.
+
+### 주요 특징
+
+- **5단계 파이프라인 구조**
+  - IF (Instruction Fetch): 명령어 인출
+  - ID (Instruction Decode): 명령어 디코드 및 레지스터 읽기
+  - EX (Execute): ALU 연산 및 분기 판정
+  - MEM (Memory): 메모리 접근
+  - WB (Write Back): 레지스터 쓰기
+
+- **Hazard 처리**
+  - 모든 데이터 해저드는 **stall**로 처리
+  - 제어 해저드(분기/점프)도 **stall**로 처리
+  - 순수한 stall 기반 구현 (forwarding 없음, branch prediction 없음)
+
+- **지원 명령어**
+  - R-Type: ADD, SUB, AND, OR, XOR, SLL, SRL, SRA, SLT, SLTU
+  - I-Type: ADDI, ANDI, ORI, XORI, SLLI, SRLI, SRAI, SLTI, SLTIU, LW, JALR
+  - S-Type: SW
+  - B-Type: BEQ, BNE, BLT, BGE, BLTU, BGEU
+  - U-Type: LUI, AUIPC
+  - J-Type: JAL
+
+## 프로젝트 구조
+
 ```
-rv32i-core/
-├── build.sbt                     # SBT build configuration
+risc-v/
+├── build.sbt                          # SBT 빌드 설정
+├── README.md                          # 이 파일
 ├── src/
 │   ├── main/
 │   │   └── scala/
 │   │       └── rv32i/
-│   │           └── RV32ICore.scala    # Core implementation
+│   │           ├── FiveStageCPU.scala      # 5단계 파이프라인 CPU
+│   │           └── SingleCycleCPU.scala    # 단일 사이클 CPU (참고용)
 │   └── test/
 │       └── scala/
 │           └── rv32i/
-│               └── RV32ICoreTester.scala  # Test framework
-├── test_programs/               # Generated hex files
-│   ├── test_01_rtype.hex
-│   ├── test_02_imm.hex
-│   ├── test_03_load_store.hex
-│   ├── test_04_branch.hex
-│   ├── test_05_jump.hex
-│   └── test_06_fibonacci.hex
-├── fixed_hex_generator.py       # Test program generator
-└── run_tests.sh                 # Test runner script
+│               ├── FiveStageCPUTest.scala  # 5단계 CPU 테스트
+│               └── SingleCycleCPUTest.scala
+└── tests/
+    ├── README.md                      # 테스트 가이드
+    ├── rv32i_test.s                   # RV32I 종합 테스트 어셈블리
+    ├── asm_to_hex.sh                  # 어셈블리 → HEX 변환 스크립트
+    └── linker.ld                      # 링커 스크립트
 ```
 
-## Setup Instructions
+## 빌드 및 실행
 
-### Prerequisites
-- Scala 2.13.x
-- SBT 1.x
-- Python 3.x
-- Chisel3/ChiselTest
+### 필수 요구사항
 
-### Installation
+1. **Scala & SBT**
+   ```bash
+   # Ubuntu/Debian
+   sudo apt-get install openjdk-11-jdk
+   echo "deb https://repo.scala-sbt.org/scalasbt/debian all main" | sudo tee /etc/apt/sources.list.d/sbt.list
+   curl -sL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2EE0EA64E40A89B84B2DF73499E82A75642AC823" | sudo apt-key add
+   sudo apt-get update
+   sudo apt-get install sbt
+   ```
+
+2. **RISC-V GNU Toolchain** (어셈블리 테스트용)
+   ```bash
+   sudo apt-get install gcc-riscv64-unknown-elf
+   ```
+
+### 빌드
+
 ```bash
-# Clone the project
-git clone <your-repo>
-cd rv32i-core
-
-# Generate test programs
-python3 fixed_hex_generator.py
-
-# Compile the design
+# 의존성 다운로드 및 컴파일
 sbt compile
-```
 
-## Running Tests
-
-### Method 1: Run All Tests
-```bash
-./run_tests.sh
-```
-
-### Method 2: Run Individual Tests
-```bash
-# R-Type instructions only
-sbt "testOnly *RV32ICoreTester -- -z R-Type"
-
-# I-Type instructions only
-sbt "testOnly *RV32ICoreTester -- -z I-Type"
-
-# Memory operations
-sbt "testOnly *RV32ICoreTester -- -z memory"
-
-# Full test suite
+# 테스트 실행
 sbt test
+
+# Verilog 생성 (선택사항)
+sbt "runMain circt.stage.ChiselMain --target-dir generated --module rv32i.FiveStageCPU"
 ```
 
-### Method 3: Generate and Test Custom Programs
-```python
-# Edit fixed_hex_generator.py to add custom test
-python3 fixed_hex_generator.py
-sbt "testOnly *RV32ICoreTester"
-```
+## CPU 설계 상세
 
-## Implementation Progress
+### 파이프라인 레지스터
 
-### ✅ Completed Components
-- [x] Basic Core Structure
-- [x] Program Counter
-- [x] Register File
-- [x] Instruction Decoder
-- [x] Immediate Generator
-- [x] ALU
-- [x] Memory Interface
+- **IF/ID**: PC, Instruction
+- **ID/EX**: PC, Instruction, RS1 Data, RS2 Data, Immediate, Control Signals
+- **EX/MEM**: PC, Instruction, ALU Result, RS2 Data, Branch Target, Control Signals
+- **MEM/WB**: Instruction, ALU Result, Memory Data, Control Signals
 
-### 📝 Instruction Support
-- [x] **R-Type**: ADD, SUB, SLL, SLT, SLTU, XOR, SRL, SRA, OR, AND
-- [x] **I-Type ALU**: ADDI, SLTI, SLTIU, XORI, ORI, ANDI, SLLI, SRLI, SRAI
-- [x] **Load**: LB, LH, LW, LBU, LHU
-- [x] **Store**: SB, SH, SW
-- [x] **Branch**: BEQ, BNE, BLT, BGE, BLTU, BGEU
-- [x] **Jump**: JAL, JALR
-- [x] **Upper Immediate**: LUI, AUIPC
+### Hazard Detection Unit
 
-## Test Programs
+모든 hazard를 감지하고 stall을 발생시킵니다:
 
-### Test 1: R-Type Instructions
-Tests all R-type arithmetic and logical operations.
-- Expected: `x3=15, x4=-5, x5=0, x6=15, x7=15, x8=1`
+1. **Data Hazard (RAW)**
+   - EX 단계의 목적지 레지스터를 ID 단계에서 읽을 때
+   - MEM 단계의 목적지 레지스터를 ID 단계에서 읽을 때
+   - WB 단계의 목적지 레지스터를 ID 단계에서 읽을 때
+   - **처리**: Pipeline stall (IF/ID 유지, ID/EX에 bubble 삽입)
 
-### Test 2: I-Type Immediate
-Tests immediate operations and sign extension.
-- Expected: `x2=50, x3=4, x4=111, x9=400, x12=-4`
+2. **Load-Use Hazard**
+   - Load 명령어 직후 해당 레지스터를 사용하는 경우
+   - **처리**: Pipeline stall
 
-### Test 3: Load/Store
-Tests memory operations with different data sizes.
-- Expected: `x6=0x78563412, x12=0xDEADBEEF`
+3. **Control Hazard**
+   - Branch/Jump 명령어 실행 시
+   - **처리**: Pipeline stall (분기 결정까지 대기)
 
-### Test 4: Branch
-Tests all conditional branch instructions.
-- Expected: `x10=1112`
+### 메모리 인터페이스
 
-### Test 5: Jump
-Tests JAL and JALR instructions.
-- Expected: `x10=110`
-
-### Test 6: Fibonacci
-Calculates first 10 Fibonacci numbers.
-- Expected: `Memory[0x200:0x224] = [0,1,1,2,3,5,8,13,21,34]`
-
-## Debugging Tips
-
-### View Waveforms
-```bash
-# Tests generate VCD files
-gtkwave test_run_dir/*/RV32ICore.vcd
-```
-
-### Add Custom Debug Output
 ```scala
-// In test file
-println(f"PC: 0x${dut.io.pc.peek().litValue}%08x")
-println(f"Inst: 0x${inst}%08x")
-println(f"x1 = ${dut.io.regFile(1).peek().litValue}")
+class MemoryIO extends Bundle {
+  val addr = Output(UInt(32.W))
+  val writeData = Output(UInt(32.W))
+  val writeEnable = Output(Bool())
+  val readData = Input(UInt(32.W))
+  val readEnable = Output(Bool())
+}
 ```
 
-### Memory Inspection
-```scala
-// Read memory location
-val value = readMemory(memory, 0x1000)
-println(f"Mem[0x1000] = 0x$value%08x")
-```
+## 테스트
 
-## Common Issues and Solutions
+### Chisel 테스트
 
-### Issue 1: Instruction Encoding Errors
 ```bash
-# Verify encoding
-python3 -c "from fixed_hex_generator import *; verify_encoding()"
+# 모든 테스트 실행
+sbt test
+
+# 특정 테스트만 실행
+sbt "testOnly rv32i.FiveStageCPUTest"
 ```
 
-### Issue 2: Memory Access Issues
-- Ensure addresses are word-aligned for LW/SW
-- Check immediate sign extension
-- Verify memory size in TestMemory
+### 어셈블리 테스트
 
-### Issue 3: Branch Target Calculation
-- Branch offsets are PC-relative and in bytes
-- Remember to multiply by 2 for compressed instructions (if supported)
+```bash
+cd tests
 
-### Issue 4: Test Timeout
-- Increase timeout in test: `dut.clock.setTimeout(100)`
-- Check for infinite loops in test program
+# 어셈블리를 HEX로 변환
+./asm_to_hex.sh rv32i_test.s
 
-## Development Workflow
+# 생성된 파일 확인
+ls -la rv32i_test.*
+```
 
-1. **Implement Feature**
-   - Edit `RV32ICore.scala`
-   - Add instruction support
+자세한 내용은 [tests/README.md](tests/README.md)를 참조하세요.
 
-2. **Create Test Program**
-   - Edit `fixed_hex_generator.py`
-   - Generate hex file
+## 성능 특성
 
-3. **Write Test Case**
-   - Edit `RV32ICoreTester.scala`
-   - Add test assertions
+### Stall 기반 구현의 특징
 
-4. **Run and Debug**
-   - Run test
-   - Check waveforms if needed
-   - Fix issues
+- **장점**:
+  - 단순하고 이해하기 쉬운 구조
+  - 하드웨어 복잡도가 낮음
+  - 검증이 용이함
+  - 교육 목적에 적합
 
-5. **Repeat for Next Feature**
+- **단점**:
+  - Forwarding이 없어 성능이 낮음
+  - 연속된 의존성이 있는 명령어에서 많은 stall 발생
+  - Branch prediction이 없어 분기 패널티가 큼
 
-## Performance Metrics
+### CPI (Cycles Per Instruction) 분석
 
-| Metric | Value |
-|--------|-------|
-| Clock Period | 10 ns (100 MHz) |
-| CPI | 1 (single-cycle) |
-| Instruction Count | Full RV32I ISA |
-| Memory Size | 1024 words (4KB) |
+- **이상적인 경우**: 1.0 CPI (hazard 없는 경우)
+- **실제 예상**: 2.0~3.0 CPI
+  - Data hazard로 인한 stall
+  - Load-use hazard로 인한 stall
+  - Control hazard로 인한 stall
 
-## Contributing
+## 향후 개선 사항
 
-1. Fork the repository
-2. Create feature branch
-3. Implement and test
-4. Submit pull request
+1. **Forwarding (Data Bypassing)**
+   - EX/MEM → EX forwarding
+   - MEM/WB → EX forwarding
+   - 예상 성능 향상: 30-50%
 
-## License
+2. **Branch Prediction**
+   - Static prediction (always taken/not taken)
+   - Dynamic prediction (1-bit, 2-bit predictor)
+   - 예상 성능 향상: 20-40%
 
-MIT License - See LICENSE file for details
+3. **추가 기능**
+   - M extension (곱셈/나눗셈)
+   - C extension (압축 명령어)
+   - 캐시 메모리
+
+## 참고 자료
+
+- [RISC-V ISA Specification](https://riscv.org/technical/specifications/)
+- [Chisel/FIRRTL Documentation](https://www.chisel-lang.org/)
+- Computer Organization and Design RISC-V Edition by Patterson & Hennessy
+
+## 라이센스
+
+이 프로젝트는 교육 목적으로 제작되었습니다.
+
+## 기여
+
+버그 리포트나 개선 제안은 이슈로 등록해주세요.
+
+## 저자
+
+5-Stage RV32I Pipeline CPU Implementation
